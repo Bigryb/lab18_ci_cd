@@ -100,10 +100,7 @@ def run_simulation():
 
     lateral_error = abs(position[1] - start_position[1])
 
-    passed = (
-        abs(distance - TARGET_DISTANCE) <= TOLERANCE
-        and lateral_error <= TOLERANCE
-    )
+    passed = abs(distance - TARGET_DISTANCE) <= TOLERANCE and lateral_error <= TOLERANCE
 
     result = {
         "scenario": "Move forward 2 meters",
@@ -112,9 +109,7 @@ def run_simulation():
         "actual_distance_m": round(distance, 4),
         "lateral_error_m": round(lateral_error, 4),
         "tolerance_m": TOLERANCE,
-        "simulation_time_s": round(
-            robot.getTime() - start_time, 2
-        ),
+        "simulation_time_s": round(robot.getTime() - start_time, 2),
         "result": "PASS" if passed else "FAIL",
     }
 
