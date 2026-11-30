@@ -1,7 +1,5 @@
 #VRML_SIM R2025a utf8
 
-EXTERNPROTO "webots://projects/robots/gctronic/e-puck/protos/E-puck.proto"
-
 WorldInfo {
   basicTimeStep 32
   coordinateSystem "ENU"
@@ -24,6 +22,7 @@ DirectionalLight {
 
 Solid {
   translation 0 0 -0.05
+  name "floor"
 
   children [
     Shape {
@@ -44,10 +43,175 @@ Solid {
   }
 }
 
-E-puck {
-  translation -2 0 0
-  rotation 0 0 1 0
+Robot {
+  translation -2 0 0.085
+
+  name "mobile_robot"
   controller "drive"
   supervisor TRUE
   window "<none>"
+
+  children [
+    DEF BODY Shape {
+      appearance PBRAppearance {
+        baseColor 0.1 0.4 0.8
+        roughness 1
+        metalness 0
+      }
+
+      geometry Box {
+        size 0.20 0.14 0.06
+      }
+    }
+
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 1 0
+        anchor 0.07 0.09 -0.035
+      }
+
+      device [
+        RotationalMotor {
+          name "front left motor"
+          maxVelocity 10
+          maxTorque 2
+        }
+      ]
+
+      endPoint Solid {
+        translation 0.07 0.09 -0.035
+        rotation 1 0 0 1.57079632679
+
+        name "front left wheel"
+
+        children [
+          DEF WHEEL Shape {
+            appearance PBRAppearance {
+              baseColor 0.1 0.1 0.1
+              roughness 1
+              metalness 0
+            }
+
+            geometry Cylinder {
+              radius 0.05
+              height 0.025
+            }
+          }
+        ]
+
+        boundingObject USE WHEEL
+
+        physics Physics {
+          density -1
+          mass 0.05
+        }
+      }
+    }
+
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 1 0
+        anchor -0.07 0.09 -0.035
+      }
+
+      device [
+        RotationalMotor {
+          name "rear left motor"
+          maxVelocity 10
+          maxTorque 2
+        }
+      ]
+
+      endPoint Solid {
+        translation -0.07 0.09 -0.035
+        rotation 1 0 0 1.57079632679
+
+        name "rear left wheel"
+
+        children [
+          USE WHEEL
+        ]
+
+        boundingObject USE WHEEL
+
+        physics Physics {
+          density -1
+          mass 0.05
+        }
+      }
+    }
+
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 1 0
+        anchor 0.07 -0.09 -0.035
+      }
+
+      device [
+        RotationalMotor {
+          name "front right motor"
+          maxVelocity 10
+          maxTorque 2
+        }
+      ]
+
+      endPoint Solid {
+        translation 0.07 -0.09 -0.035
+        rotation 1 0 0 1.57079632679
+
+        name "front right wheel"
+
+        children [
+          USE WHEEL
+        ]
+
+        boundingObject USE WHEEL
+
+        physics Physics {
+          density -1
+          mass 0.05
+        }
+      }
+    }
+
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 1 0
+        anchor -0.07 -0.09 -0.035
+      }
+
+      device [
+        RotationalMotor {
+          name "rear right motor"
+          maxVelocity 10
+          maxTorque 2
+        }
+      ]
+
+      endPoint Solid {
+        translation -0.07 -0.09 -0.035
+        rotation 1 0 0 1.57079632679
+
+        name "rear right wheel"
+
+        children [
+          USE WHEEL
+        ]
+
+        boundingObject USE WHEEL
+
+        physics Physics {
+          density -1
+          mass 0.05
+        }
+      }
+    }
+  ]
+
+  boundingObject USE BODY
+
+  physics Physics {
+    density -1
+    mass 0.5
+  }
 }
