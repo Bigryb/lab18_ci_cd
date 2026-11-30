@@ -1,0 +1,10 @@
+.git
+.github
+.venv
+.idea
+__pycache__
+.pytest_cache
+reports
+ota
+simulation
+tests

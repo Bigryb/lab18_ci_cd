@@ -1,0 +1,472 @@
+name: LR18 - Autonomous Robot CI-CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Build, Test and Security
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: 01 - Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          mkdir -p reports
+
+      - name: 02 - Build Python package
+        run: |
+          python -m build --wheel --no-isolation
+
+          python -m venv /tmp/robot-runtime
+          /tmp/robot-runtime/bin/pip install -r requirements.txt
+          /tmp/robot-runtime/bin/pip freeze > dist/requirements.txt
+
+          ls -lh dist
+          cat dist/requirements.txt
+
+      - name: 03 - Lint and Format
+        run: |
+          python -m black --check app tests simulation scripts
+          python -m flake8 app tests simulation scripts \
+            --max-line-length=88
+
+      - name: 04 - SAST with Bandit
+        run: |
+          python -m bandit -r app \
+            -ll \
+            -f json \
+            -o reports/bandit.json
+
+      - name: 05 - Unit Tests
+        run: |
+          python -m pytest tests/ -v \
+            --junitxml=reports/junit.xml \
+            --cov=app \
+            --cov-report=term-missing \
+            --cov-report=html:reports/htmlcov \
+            --cov-report=xml:reports/coverage.xml
+
+      - name: 06 - Coverage Quality Gate
+        run: |
+          python -m coverage report --fail-under=80
+
+      - name: 07 - SCA with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: dist
+          scanners: vuln
+          format: table
+          output: reports/trivy.txt
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build package
+        uses: actions/upload-artifact@v4
+        with:
+          name: robot-package
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  container:
+    name: Docker Build and Push
+    runs-on: ubuntu-24.04
+    needs: quality
+
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build package
+        uses: actions/download-artifact@v4
+        with:
+          name: robot-package
+          path: dist/
+
+      - name: Define image name
+        id: meta
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 08 - Docker Build
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          docker build \
+            --build-arg APP_VERSION="$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$IMAGE" .
+
+          docker images
+
+      - name: 09 - Docker Push
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          docker push "$IMAGE"
+
+          echo "### Published Docker image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+
+  sitl:
+    name: SITL Robot Simulation
+    runs-on: ubuntu-24.04
+    needs: container
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build package
+        uses: actions/download-artifact@v4
+        with:
+          name: robot-package
+          path: dist/
+
+      - name: Prepare simulation
+        run: |
+          mkdir -p reports
+          mkdir -p simulation/package
+
+          python3 -m zipfile -e \
+            dist/*.whl simulation/package
+
+      - name: 10 - Run Webots SITL
+        run: |
+          set -o pipefail
+
+          docker run --rm \
+            --entrypoint /bin/bash \
+            -e LIBGL_ALWAYS_SOFTWARE=1 \
+            -e QTWEBENGINE_DISABLE_SANDBOX=1 \
+            -v "$PWD:/work" \
+            -w /work \
+            cyberbotics/webots:R2025a-ubuntu22.04 \
+            -lc 'xvfb-run -a webots --batch --mode=fast --stdout --stderr /work/simulation/worlds/robot.wbt' \
+            2>&1 | tee reports/sitl.log
+
+      - name: Verify simulation result
+        run: |
+          cat reports/sitl-result.json
+
+          python3 -c "
+          import json
+          with open('reports/sitl-result.json') as file:
+              result = json.load(file)
+          assert result['result'] == 'PASS'
+          print('SITL Quality Gate: PASS')
+          "
+
+      - name: Upload SITL reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sitl-reports
+          path: reports/
+          if-no-files-found: warn
+
+  deploy:
+    name: Kubernetes Deployment
+    runs-on: ubuntu-24.04
+
+    needs:
+      - container
+      - sitl
+
+    permissions:
+      contents: read
+      packages: read
+
+    env:
+      IMAGE: ${{ needs.container.outputs.image }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build package
+        uses: actions/download-artifact@v4
+        with:
+          name: robot-package
+          path: dist/
+
+      - name: Prepare reports
+        run: mkdir -p reports
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create Kind cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: lab18
+
+      - name: Prepare application images
+        run: |
+          docker pull "$IMAGE"
+
+          docker build \
+            --build-arg APP_VERSION=baseline \
+            -t robot-baseline:1.0 .
+
+          kind load docker-image \
+            robot-baseline:1.0 \
+            --name lab18
+
+          kind load docker-image \
+            "$IMAGE" \
+            --name lab18
+
+      - name: 11 - Deploy to Kubernetes
+        run: |
+          set -o pipefail
+
+          kubectl apply -f k8s/deployment.yml
+
+          kubectl rollout status deployment/robot \
+            --timeout=180s
+
+          kubectl get deployments,pods,services \
+            | tee reports/deploy-before.txt
+
+          kubectl run probe \
+            --image="$IMAGE" \
+            --image-pull-policy=Never \
+            --restart=Never \
+            --command -- sleep 600
+
+          kubectl wait \
+            --for=condition=Ready pod/probe \
+            --timeout=120s
+
+      - name: 12 - Smoke Test
+        run: |
+          set -o pipefail
+
+          kubectl exec -i probe -- \
+            python -u - baseline 3 \
+            < scripts/probe.py \
+            | tee reports/smoke-before.log
+
+      - name: 13 - Rolling Update
+        run: |
+          set -euo pipefail
+
+          kubectl exec -i probe -- \
+            python -u - "*" 60 \
+            < scripts/probe.py \
+            | tee reports/rolling-update.log &
+
+          PROBE_PID=$!
+
+          sleep 3
+
+          kubectl set image deployment/robot \
+            robot="$IMAGE"
+
+          kubectl rollout status deployment/robot \
+            --timeout=180s
+
+          wait "$PROBE_PID"
+
+          kubectl get deployments,pods,services \
+            | tee reports/deploy-after.txt
+
+          kubectl rollout history deployment/robot \
+            | tee reports/rollout-history.txt
+
+      - name: Smoke Test after update
+        run: |
+          set -o pipefail
+
+          kubectl exec -i probe -- \
+            python -u - "$GITHUB_SHA" 3 \
+            < scripts/probe.py \
+            | tee reports/smoke-after.log
+
+      - name: Save Kubernetes diagnostics
+        if: always()
+        run: |
+          kubectl get pods -o wide \
+            > reports/pods.txt || true
+
+          kubectl get events \
+            --sort-by=.metadata.creationTimestamp \
+            > reports/events.txt || true
+
+      - name: Upload deployment reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-reports
+          path: reports/
+          if-no-files-found: warn
+
+  ota:
+    name: OTA Package and Signature
+    runs-on: ubuntu-24.04
+    needs: deploy
+
+    if: github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build package
+        uses: actions/download-artifact@v4
+        with:
+          name: robot-package
+          path: dist/
+
+      - name: Create OTA package
+        run: |
+          mkdir -p ota/payload
+
+          cp dist/*.whl ota/payload/
+          cp dist/requirements.txt ota/payload/
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          folder = Path("ota/payload")
+
+          files = [
+              {
+                  "file": path.name,
+                  "sha256": hashlib.sha256(
+                      path.read_bytes()
+                  ).hexdigest(),
+                  "size": path.stat().st_size,
+              }
+              for path in sorted(folder.iterdir())
+          ]
+
+          manifest = {
+              "application": "robot-control",
+              "version": "1.0.0",
+              "commit": os.environ["GITHUB_SHA"],
+              "platform": "linux-python",
+              "files": files,
+          }
+
+          (folder / "manifest.json").write_text(
+              json.dumps(manifest, indent=4)
+          )
+          PY
+
+          tar -czf ota/robot-update.tar.gz \
+            -C ota/payload .
+
+          cp ota/payload/manifest.json ota/
+
+          cd ota
+          sha256sum robot-update.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+          cat manifest.json
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v4.1.0
+
+      - name: 14 - Sign OTA package
+        run: |
+          cosign sign-blob \
+            ota/robot-update.tar.gz \
+            --bundle ota/robot-update.sigstore.json \
+            --yes
+
+      - name: Verify OTA signature
+        run: |
+          set -o pipefail
+
+          cosign verify-blob \
+            ota/robot-update.tar.gz \
+            --bundle ota/robot-update.sigstore.json \
+            --certificate-identity="https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            2>&1 | tee ota/verification.log
+
+      - name: Upload OTA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-ota-package
+          path: |
+            ota/robot-update.tar.gz
+            ota/robot-update.sigstore.json
+            ota/manifest.json
+            ota/SHA256SUMS
+            ota/verification.log
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ota-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+
+          gh release create "$TAG" \
+            ota/robot-update.tar.gz \
+            ota/robot-update.sigstore.json \
+            ota/manifest.json \
+            ota/SHA256SUMS \
+            --target "$GITHUB_SHA" \
+            --title "Robot OTA update $TAG" \
+            --notes "Signed OTA package for robot-control."
