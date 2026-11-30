@@ -187,10 +187,12 @@ jobs:
           set -o pipefail
 
           docker run --rm \
+            --user root \
             --entrypoint /bin/bash \
             --shm-size=1g \
             -e USER=root \
             -e LIBGL_ALWAYS_SOFTWARE=1 \
+            -e QT_QPA_PLATFORM=xcb \
             -e QTWEBENGINE_DISABLE_SANDBOX=1 \
             -e PYTHONUNBUFFERED=1 \
             -v "$PWD:/work" \
@@ -199,8 +201,16 @@ jobs:
             -lc '
               set -e
 
-              echo "Checking Webots version..."
-              webots --version
+              echo "Installing graphical dependencies..."
+
+              apt-get update
+
+              apt-get install -y --no-install-recommends \
+                xvfb \
+                xauth \
+                libxcb-cursor0 \
+                libgl1-mesa-dri \
+                libglx-mesa0
 
               echo "Checking Python..."
               python3 --version
@@ -209,6 +219,7 @@ jobs:
 
               timeout --kill-after=10s 240s \
                 xvfb-run -a \
+                --server-args="-screen 0 1280x720x24" \
                 webots \
                 --batch \
                 --mode=fast \
@@ -216,7 +227,6 @@ jobs:
                 --minimize \
                 --stdout \
                 --stderr \
-                --heartbeat=5000 \
                 /work/simulation/worlds/robot.wbt
             ' 2>&1 | tee reports/sitl.log
 
