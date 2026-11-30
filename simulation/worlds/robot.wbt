@@ -1,27 +1,47 @@
 #VRML_SIM R2025a utf8
 
-EXTERNPROTO "webots://projects/objects/backgrounds/protos/TexturedBackground.proto"
-EXTERNPROTO "webots://projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
-EXTERNPROTO "webots://projects/objects/floors/protos/RectangleArena.proto"
 EXTERNPROTO "webots://projects/robots/gctronic/e-puck/protos/E-puck.proto"
 
 WorldInfo {
   basicTimeStep 32
+  coordinateSystem "ENU"
 }
 
 Viewpoint {
-  orientation 0 1 0 0
   position 0 0 5
 }
 
-TexturedBackground {
+Background {
+  skyColor [
+    0.8 0.8 0.8
+  ]
 }
 
-TexturedBackgroundLight {
+DirectionalLight {
+  direction 0 0 -1
+  intensity 1
 }
 
-RectangleArena {
-  floorSize 6 3
+Solid {
+  translation 0 0 -0.05
+
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.7 0.7 0.7
+        roughness 1
+        metalness 0
+      }
+
+      geometry Box {
+        size 6 3 0.1
+      }
+    }
+  ]
+
+  boundingObject Box {
+    size 6 3 0.1
+  }
 }
 
 E-puck {
@@ -29,4 +49,5 @@ E-puck {
   rotation 0 0 1 0
   controller "drive"
   supervisor TRUE
+  window "<none>"
 }

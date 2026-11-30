@@ -158,7 +158,7 @@ jobs:
     name: SITL Robot Simulation
     runs-on: ubuntu-24.04
     needs: container
-    timeout-minutes: 20
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
@@ -178,19 +178,47 @@ jobs:
           python3 -m zipfile -e \
             dist/*.whl simulation/package
 
+      - name: Pull Webots Docker image
+        run: |
+          docker pull cyberbotics/webots:R2025a-ubuntu22.04
+
       - name: 10 - Run Webots SITL
         run: |
           set -o pipefail
 
           docker run --rm \
             --entrypoint /bin/bash \
+            --shm-size=1g \
+            -e USER=root \
             -e LIBGL_ALWAYS_SOFTWARE=1 \
             -e QTWEBENGINE_DISABLE_SANDBOX=1 \
+            -e PYTHONUNBUFFERED=1 \
             -v "$PWD:/work" \
             -w /work \
             cyberbotics/webots:R2025a-ubuntu22.04 \
-            -lc 'xvfb-run -a webots --batch --mode=fast --stdout --stderr /work/simulation/worlds/robot.wbt' \
-            2>&1 | tee reports/sitl.log
+            -lc '
+              set -e
+
+              echo "Checking Webots version..."
+              webots --version
+
+              echo "Checking Python..."
+              python3 --version
+
+              echo "Starting Webots simulation..."
+
+              timeout --kill-after=10s 240s \
+                xvfb-run -a \
+                webots \
+                --batch \
+                --mode=fast \
+                --no-rendering \
+                --minimize \
+                --stdout \
+                --stderr \
+                --heartbeat=5000 \
+                /work/simulation/worlds/robot.wbt
+            ' 2>&1 | tee reports/sitl.log
 
       - name: Verify simulation result
         run: |
